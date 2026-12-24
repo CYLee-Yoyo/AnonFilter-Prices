@@ -1,7 +1,7 @@
 name: Refresh normal base prices
 on:
   schedule:
-    - cron: '17 */4 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       validate_only:
@@ -28,16 +28,37 @@ jobs:
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check age of last published quotes
+        id: age
+        run: |
+          python3 -I - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          path = Path('prices.json')
+          due = True
+          if path.exists():
+              collected = json.loads(path.read_bytes())['data']['collected']
+              now = int(time.time())
+              if type(collected) is not int or not 0 < collected <= now:
+                  raise ValueError('Invalid published timestamp')
+              age = now - collected
+              due = age >= 4 * 3600
+              print(f'Published quotes are {age} seconds old (minimum 14400)')
+          print('Refresh due' if due else 'Skipping refresh')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('due=' + str(due).lower(), file=output)
+          PY
       - name: Collect and validate both windows
+        if: steps.age.outputs.due == 'true'
         run: python3 -I fetch.py
       - name: Sign only the price data
-        if: inputs.validate_only != true
+        if: steps.age.outputs.due == 'true' && inputs.validate_only != true
         shell: pwsh
         env:
           ANON_PRICE_KEY: ${{ secrets.ANON_PRICE_KEY }}
         run: pwsh -NoProfile -File ./sign.ps1
       - name: Publish the signed price file on main
-        if: inputs.validate_only != true
+        if: steps.age.outputs.due == 'true' && inputs.validate_only != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
